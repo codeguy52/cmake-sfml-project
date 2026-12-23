@@ -77,6 +77,26 @@ export default function CareerPlanner({
   );
 
   const realRate = realRaiseRate(plan, inflationBps);
+  /**
+   * The rate at a given pay that leaves your spending exactly where it is now.
+   *
+   * This is the default for a new role, and the point is that adding a
+   * better-paid job must never make FI later. Defaulting to today's *rate*
+   * would do exactly that: 20% of a bigger salary means spending the other
+   * 80%, and the FI target is a multiple of spending. Investing everything
+   * above today's spending is the same promise the plan's "invest every
+   * raise" default makes, expressed as a share of the new pay.
+   */
+  const rateKeepingSpendingFlat = (annualPayCents: number): number =>
+    annualPayCents > 0
+      ? Math.max(
+          0,
+          Math.min(
+            10_000,
+            Math.round(((annualPayCents - baseAnnualSpendingCents) / annualPayCents) * 10_000),
+          ),
+        )
+      : 0;
   const multiple = safeWithdrawalRateBps > 0 ? 10_000 / safeWithdrawalRateBps : 0;
   // What spending becomes at the far end of the curve, which is the figure
   // that decides the finish line.
@@ -96,6 +116,11 @@ export default function CareerPlanner({
           atYear: (last?.atYear ?? 0) + 3,
           annualTakeHomeCents: Math.round((last?.annualTakeHomeCents ?? baseAnnualTakeHomeCents) * 1.2),
           label: 'New role',
+          // Keeps spending where it is, so adding a role changes your pay and
+          // nothing else until you deliberately say what you would spend.
+          investRateBps: rateKeepingSpendingFlat(
+            Math.round((last?.annualTakeHomeCents ?? baseAnnualTakeHomeCents) * 1.2),
+          ),
         },
       ],
     });
@@ -185,13 +210,14 @@ export default function CareerPlanner({
                   <th>Job or role</th>
                   <th className="num">In (years)</th>
                   <th className="num">Take-home then</th>
+                  <th className="num">Invest %</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
                 {plan.steps.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="muted">
+                    <td colSpan={5} className="muted">
                       No job moves planned. Raises alone still compound.
                     </td>
                   </tr>
@@ -226,6 +252,15 @@ export default function CareerPlanner({
                         onCommit={(annualTakeHomeCents) =>
                           setStep(step.id, { annualTakeHomeCents })
                         }
+                      />
+                    </td>
+                    <td className="num" style={{ width: 104 }}>
+                      <PercentInput
+                        valueBps={
+                          step.investRateBps ?? rateKeepingSpendingFlat(step.annualTakeHomeCents)
+                        }
+                        ariaLabel="Share of take-home invested in this role"
+                        onCommit={(investRateBps) => setStep(step.id, { investRateBps })}
                       />
                     </td>
                     <td className="num">

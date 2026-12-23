@@ -25,6 +25,19 @@ export interface CareerStep {
   annualTakeHomeCents: Cents;
   /** Free text — "senior role", "switch to Acme". */
   label: string;
+  /**
+   * Share of take-home invested from this role onward, in basis points.
+   *
+   * Absolute rather than marginal: "at $84k I'd invest 40%" is a thing people
+   * can answer about themselves, where "of each raise, what share" asks them
+   * to reason about an increment. From this step on it governs both sides —
+   * what is invested, and what is therefore spent, which moves the FI target
+   * with it.
+   *
+   * Undefined falls back to the plan's marginal rule, so a step added before
+   * this field existed keeps behaving as it did.
+   */
+  investRateBps?: Bps;
 }
 
 export interface CareerPlan {
@@ -152,21 +165,61 @@ export function careerPaths(params: {
 
   const multiple = safeWithdrawalRateBps > 0 ? BPS_SCALE / safeWithdrawalRateBps : 0;
   const invested = plan.marginalSavingsBps / BPS_SCALE;
+  const steps = orderedSteps(plan);
 
-  const extraAnnualAt = (month: number): Cents => {
-    if (!plan.enabled) return 0;
-    const pay = takeHomeAtYear(plan, baseAnnualTakeHomeCents, month / 12, inflationBps);
-    return pay - baseAnnualTakeHomeCents;
+  const payAt = (month: number): Cents =>
+    takeHomeAtYear(plan, baseAnnualTakeHomeCents, month / 12, inflationBps);
+
+  const extraAnnualAt = (month: number): Cents =>
+    plan.enabled ? payAt(month) - baseAnnualTakeHomeCents : 0;
+
+  /**
+   * The role in force at this point, if it sets its own investment rate.
+   *
+   * A later step without a rate does not inherit an earlier one: the rate
+   * belongs to the role, and a role someone has not answered for should fall
+   * back to the general rule rather than silently carry a number they set for
+   * a different job.
+   */
+  const rateAt = (month: number): number | null => {
+    if (!plan.enabled) return null;
+    const year = month / 12;
+    let current: number | null = null;
+    for (const step of steps) {
+      if (step.atYear > year) break;
+      current = step.investRateBps === undefined ? null : step.investRateBps / BPS_SCALE;
+    }
+    return current;
   };
 
+  /**
+   * What is invested, a year.
+   *
+   * With a role's own rate it is a share of that role's pay. Without one it is
+   * today's contribution plus the marginal share of whatever the raise added,
+   * which is how the plan behaved before roles could carry a rate.
+   */
+  const annualContributionAt = (month: number): Cents => {
+    const rate = rateAt(month);
+    if (rate !== null) return roundCents(payAt(month) * rate);
+    return roundCents(baseMonthlyContributionCents * 12 + extraAnnualAt(month) * invested);
+  };
+
+  /**
+   * What is spent, a year.
+   *
+   * Under a role's rate, spending is simply the pay that was not invested —
+   * the two have to add up, or the projection would be quietly funding both
+   * out of the same dollar.
+   */
   const annualSpendingAt = (month: number): Cents => {
-    const extra = extraAnnualAt(month);
-    return roundCents(baseAnnualSpendingCents + extra * (1 - invested));
+    const rate = rateAt(month);
+    if (rate !== null) return Math.max(0, payAt(month) - annualContributionAt(month));
+    return roundCents(baseAnnualSpendingCents + extraAnnualAt(month) * (1 - invested));
   };
 
   return {
-    monthlyContributionAt: (month) =>
-      roundCents(baseMonthlyContributionCents + (extraAnnualAt(month) * invested) / 12),
+    monthlyContributionAt: (month) => roundCents(annualContributionAt(month) / 12),
     annualSpendingAt,
     targetAt: (month) => roundCents(annualSpendingAt(month) * multiple),
   };

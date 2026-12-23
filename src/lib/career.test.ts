@@ -9,6 +9,7 @@ import {
   type CareerPlan,
 } from './career';
 import { projectToFI, realAnnualRate } from './fi';
+import { roundCents } from './money';
 
 const plan = (over: Partial<CareerPlan> = {}): CareerPlan => ({
   ...DEFAULT_CAREER,
@@ -344,5 +345,102 @@ describe('the target the chart draws', () => {
     const p = project(0);
     expect(p.points.every((pt) => pt.targetCents > 0)).toBe(true);
     expect(p.points[p.points.length - 1]!.targetCents).toBeGreaterThan(p.points[0]!.targetCents);
+  });
+});
+
+describe('a role that sets its own investment rate', () => {
+  // A raise above inflation, so pay actually grows in today's dollars —
+  // 3% against 3% inflation is no raise at all.
+  const build = (steps: CareerPlan['steps']) =>
+    careerPaths({
+      plan: plan({ nominalRaiseBps: 600, marginalSavingsBps: 10_000, steps }),
+      baseAnnualTakeHomeCents: TAKE_HOME,
+      baseMonthlyContributionCents: CONTRIBUTION,
+      baseAnnualSpendingCents: SPENDING,
+      safeWithdrawalRateBps: 400,
+      inflationBps: 300,
+    });
+
+  const role = (over: Partial<CareerPlan['steps'][number]> = {}) => ({
+    id: 'r1',
+    atYear: 5,
+    annualTakeHomeCents: 10_000_000, // $100,000
+    label: 'New role',
+    ...over,
+  });
+
+  it('invests that share of the new pay', () => {
+    const paths = build([role({ investRateBps: 4_000 })]);
+    // 40% of $100,000 is $40,000 a year, so $3,333.33 a month.
+    expect(paths.monthlyContributionAt(60)).toBe(roundCents(4_000_000 / 12));
+  });
+
+  it('spends exactly what it does not invest', () => {
+    // The two have to add to pay, or the projection funds both from one dollar.
+    const paths = build([role({ investRateBps: 4_000 })]);
+    const month = 60;
+    const annualContribution = paths.monthlyContributionAt(month) * 12;
+    expect(paths.annualSpendingAt(month) + annualContribution).toBeCloseTo(10_000_000, -2);
+  });
+
+  it('moves the FI target, because the target follows spending', () => {
+    const thrifty = build([role({ investRateBps: 7_000 })]);
+    const loose = build([role({ investRateBps: 2_000 })]);
+    expect(thrifty.targetAt(60)).toBeLessThan(loose.targetAt(60));
+  });
+
+  it('does not apply before the role starts', () => {
+    const paths = build([role({ investRateBps: 9_000 })]);
+    const before = paths.monthlyContributionAt(12);
+    // Until the role begins the general rule still governs, so the
+    // contribution is today's plus the raise — nowhere near 90% of the pay
+    // that role will eventually bring.
+    expect(before).toBeGreaterThanOrEqual(CONTRIBUTION);
+    expect(before).toBeLessThan(roundCents((10_000_000 * 0.9) / 12));
+  });
+
+  it('keeps the rate as pay grows inside the role', () => {
+    const paths = build([role({ investRateBps: 5_000 })]);
+    const atStart = paths.monthlyContributionAt(60);
+    const laterOn = paths.monthlyContributionAt(96);
+    // Raises inside the role lift the contribution, since it is a share.
+    expect(laterOn).toBeGreaterThan(atStart);
+    const payThen = takeHomeAtYear(
+      plan({ nominalRaiseBps: 600, steps: [role({ investRateBps: 5_000 })] }),
+      TAKE_HOME,
+      8,
+      300,
+    );
+    // Half of that year's pay, within the cent that monthly rounding costs.
+    expect(laterOn * 12).toBeCloseTo(payThen * 0.5, -1);
+  });
+
+  it('falls back to the marginal rule for a role with no rate set', () => {
+    // A later role nobody has answered for must not inherit a number set for
+    // a different job.
+    const paths = build([
+      role({ id: 'a', atYear: 3, investRateBps: 9_000 }),
+      role({ id: 'b', atYear: 6, investRateBps: undefined, annualTakeHomeCents: 12_000_000 }),
+    ]);
+    const under = paths.monthlyContributionAt(84);
+    expect(under).toBeLessThan(roundCents((12_000_000 * 0.9) / 12));
+  });
+
+  it('brings FI closer at a higher rate', () => {
+    const run = (investRateBps: number) => {
+      const paths = build([role({ investRateBps })]);
+      return projectToFI({
+        startingBalanceCents: 10_000_000,
+        monthlyContributionCents: CONTRIBUTION,
+        annualRealRate: realAnnualRate(700, 300),
+        targetCents: SPENDING * 25,
+        monthlyContributionAt: paths.monthlyContributionAt,
+        targetAtMonth: paths.targetAt,
+      }).monthsToFI;
+    };
+    const high = run(6_000);
+    const low = run(2_000);
+    expect(high).not.toBeNull();
+    expect(low === null || high! < low).toBe(true);
   });
 });
